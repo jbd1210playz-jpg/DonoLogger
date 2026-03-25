@@ -1,0 +1,131 @@
+const express = require('express');
+const axios = require('axios');
+const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
+const FormData = require('form-data');
+const app = express();
+
+const PORT = process.env.PORT || 8080;
+app.use(express.json({ limit: '10mb' }));
+
+const DISCORD_WEBHOOK = "https://discord.com/api/webhooks/1471209553646321734/VLBG1Q0YUiZd94oZy4Q6u904Z1huWDjQgxhgp367EjWIa8bp6nCD-f2bT6exNjn9I2gL"; 
+
+const ICONS = {
+    PURE_PURPLE: "https://cdn.discordapp.com/attachments/1470491771363393778/1472467289151508703/output-onlinepngtools_1.png?ex=69989c46&is=69974ac6&hm=fd761cd52fbda719981d6065d8d6ef198e8d971303c9229c733e6b011e581267",
+    SLIGHT_PURPLE: "https://media.discordapp.net/attachments/1470491771363393778/1472500932079128656/output-onlinepngtools_6.png?ex=6998bb9b&is=69976a1b&hm=4e51d99521095414378bcd48eb8d97dcdadcb69124dd7472e8d4e2cf99d626b2&=&format=webp&quality=lossless",
+    RED: "https://cdn.discordapp.com/attachments/1470491771363393778/1472467370445639820/output-onlinepngtools_3.png?ex=69989c5a&is=69974ada&hm=5e1f71e8f8b95d1da36b4ace8f3e8f9e394c9b355a167f87b2e218c6763c19a6"
+};
+
+const FONT_URL = "https://st.1001fonts.net/download/font/montserrat.medium.ttf";
+
+async function setupFonts() {
+    try {
+        const response = await axios.get(FONT_URL, { responseType: 'arraybuffer' });
+        GlobalFonts.register(Buffer.from(response.data), 'CustomFont');
+        console.log("✅ Final Font Loaded");
+    } catch (e) { console.error("Font failed."); }
+}
+
+async function fetchImage(url) {
+    const res = await axios.get(url, { responseType: 'arraybuffer' });
+    return await loadImage(Buffer.from(res.data));
+}
+
+app.post('/normal-dono', async (req, res) => {
+    try {
+        const { amount, donatorUsername, donatorId, raiserUsername, raiserId } = req.body;
+        const amt = Number(amount);
+        if (amt < 100000) return res.status(403).send("Below threshold.");
+
+        const cleanDonator = donatorUsername.replace('@', '');
+        const cleanRaiser = raiserUsername.replace('@', '');
+
+        let config = {};
+        if (amt >= 100000 && amt < 1000000) {
+            // 🟢 UPDATED TO #FF008C FOR 100k+
+            config = { ringColor: '#DD00FF', textColor: '#DD00FF', icon: ICONS.PURE_PURPLE, emoji: '<:Nuke:1470541082579439646>' };
+        } else if (amt >= 1000000 && amt < 10000000) {
+            // 🟢 UPDATED TO #FF00FF FOR 1M+
+            config = { ringColor: '#FF00FF', textColor: '#FF00FF', icon: ICONS.SLIGHT_PURPLE, emoji: '<:SmiteHammer:1470541201244422286>' };
+        } else {
+            config = { ringColor: '#FF1414', textColor: '#FF1414', icon: ICONS.RED, emoji: '<:Wings:1470541309646340152>' };
+        }
+
+        const canvas = createCanvas(1000, 450);
+        const ctx = canvas.getContext('2d');
+        const amountText = amt.toLocaleString();
+
+        const drawPerfectText = (text, x, y, color, size, align = 'center', stroke = 4) => {
+            ctx.font = `${size}px CustomFont`;
+            ctx.textAlign = align;
+            ctx.lineJoin = 'round';
+            ctx.miterLimit = 2;
+            ctx.strokeStyle = '#000000';
+            ctx.lineWidth = stroke;
+            ctx.strokeText(text, x, y);
+            ctx.fillStyle = color;
+            ctx.fillText(text, x, y);
+        };
+
+        let fontSize = 75; 
+        if (amt >= 1000000) fontSize = 65;
+        if (amt >= 10000000) fontSize = 55;
+
+        ctx.font = `${fontSize}px CustomFont`;
+        const textWidth = ctx.measureText(amountText).width;
+        const iconSize = fontSize - 5;
+        const totalWidth = iconSize + 15 + textWidth;
+        const startX = (1000 - totalWidth) / 2;
+
+        try {
+            const iconImg = await fetchImage(config.icon);
+            ctx.drawImage(iconImg, startX, 180 - (iconSize/1.8), iconSize, iconSize);
+        } catch(e) {}
+        
+        drawPerfectText(amountText, startX + iconSize + 15, 180 + (fontSize/4), config.textColor, fontSize, 'left', 5);
+        drawPerfectText('donated to', 500, 240, '#ffffff', 32, 'center', 4);
+
+        const drawUser = async (userId, x, y, username) => {
+            try {
+                const apiReq = await axios.get(`https://thumbnails.roproxy.com/v1/users/avatar-headshot?userIds=${userId}&size=150x150&format=Png&isCircular=true`);
+                const img = await fetchImage(apiReq.data.data[0].imageUrl);
+                
+                ctx.strokeStyle = config.ringColor;
+                ctx.lineWidth = 7;
+                ctx.beginPath(); ctx.arc(x, y, 105, 0, Math.PI * 2); ctx.stroke();
+                
+                ctx.save();
+                ctx.beginPath(); ctx.arc(x, y, 100, 0, Math.PI * 2); ctx.clip();
+                ctx.drawImage(img, x - 100, y - 100, 200, 200);
+                ctx.restore();
+            } catch (e) {}
+            drawPerfectText(`@${username}`, x, y + 135, '#ffffff', 18, 'center', 3);
+        };
+
+        await Promise.all([
+            drawUser(donatorId, 160, 180, cleanDonator),
+            drawUser(raiserId, 840, 180, cleanRaiser)
+        ]);
+
+        const buffer = await canvas.encode('png');
+        const form = new FormData();
+        form.append('file', buffer, 'donation.png');
+        
+        form.append('payload_json', JSON.stringify({
+            content: `${config.emoji} \`${cleanDonator}\` donated **${amountText}** Robux to \`${cleanRaiser}\``,
+            embeds: [{
+                color: parseInt(config.ringColor.replace('#',''), 16),
+                image: { url: 'attachment://donation.png' },
+                footer: { text: `Donated on • Today at ${new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}` }
+            }]
+        }));
+
+        await axios.post(DISCORD_WEBHOOK, form, { headers: form.getHeaders() });
+        res.status(200).send("OK");
+    } catch (err) { res.status(500).send(err.message); }
+});
+
+setupFonts().then(() => app.listen(PORT));
+
+
+
+
